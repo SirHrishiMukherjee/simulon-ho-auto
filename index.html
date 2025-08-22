@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Simulonic Morphing Polyhedra — Auto/Manual</title>
+  <style>
+    :root{ --bg:#0a0d17; --panel:#141426; --ink:#eaf1ff; --muted:#a8b3c9; --accent:#61dafb; --ok:#6ee7a6; --warn:#fbbf24; }
+    *{box-sizing:border-box}
+    html,body{height:100%;margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,Inter,Arial,sans-serif;overflow:hidden}
+    #ui{position:fixed;top:12px;left:12px;z-index:30;display:flex;gap:10px;align-items:center;background:rgba(20,20,36,.85);padding:10px 12px;border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,.35)}
+    #ui .group{display:flex;gap:8px;align-items:center}
+    #toggleBtn{appearance:none;border:0;background:#1e90ff;color:white;padding:8px 12px;border-radius:999px;font-weight:700;cursor:pointer}
+    #toggleBtn:active{transform:translateY(1px)}
+    #mode{font-weight:800;color:#c7e1ff;margin-left:4px}
+    #fallbackBanner{position:fixed;left:50%;transform:translateX(-50%);top:12px;z-index:25;background:rgba(255,255,255,.06);color:#ffd35c;padding:6px 10px;border-radius:10px;display:none}
+    #help{position:fixed;right:12px;top:12px;background:rgba(255,255,255,.08);padding:8px 12px;border-radius:10px;backdrop-filter:blur(6px);z-index:30}
+    #modeButtons{display:flex;gap:6px}
+    .mode-btn{border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.06);color:#eaf1ff;border-radius:10px;padding:6px 10px;cursor:pointer;font-weight:700;letter-spacing:.2px}
+    .mode-btn.k{opacity:.9}
+    .mode-btn.active{outline:2px solid #67d6ff; background:rgba(103,214,255,.14)}
+    .seg{display:flex;align-items:center;gap:6px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:12px;padding:4px}
+    .seg input{accent-color:#67d6ff}
+    canvas{display:block;width:100vw;height:100vh}
+    .note-bubble{position:fixed;font-size:16px;font-weight:700;color:var(--accent);pointer-events:none;text-shadow:0 2px 6px rgba(0,0,0,.35);animation:floatUp 4s linear forwards}
+    @keyframes floatUp{0%{transform:translateY(0);opacity:1}100%{transform:translateY(-200px);opacity:0}}
+  </style>
+</head>
+<body>
+  <div id="ui">
+    <button id="toggleBtn">Start / Stop</button>
+    <div class="seg">
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" id="autoToggle" checked>
+        <span>Auto</span>
+      </label>
+    </div>
+    <div id="modeButtons" class="group"></div>
+    <span id="mode">Mode: — (Auto)</span>
+  </div>
+  <div id="fallbackBanner">WebGL unavailable — using 2D fallback</div>
+  <div id="help">Manual keys: <b>A</b>=Allism <b>S</b>=Nullism <b>D</b>=Everything <b>F</b>=Nothing <b>G</b>=Anything</div>
+  <canvas id="viewport"></canvas>
+
+  <script type="module">
+    // ===== Capability check =====
+    function hasWebGL(){ try{const c=document.createElement('canvas'); return !!(c.getContext('webgl2')||c.getContext('webgl'))}catch(e){return false} }
+
+    // ===== Shared musical / mode logic =====
+    const modes=['allism','nullism','everything','nothing','anything'];
+    const keyToMode={ a:'allism', s:'nullism', d:'everything', f:'nothing', g:'anything' };
+    let modeIndex=0; let autoMode=true;
+
+    const modeEl=document.getElementById('mode');
+    const buttonsWrap=document.getElementById('modeButtons');
+    const autoToggle=document.getElementById('autoToggle');
+
+    // Make clickable mode buttons with key hints
+    for(const [key, name] of Object.entries(keyToMode)){
+      const btn=document.createElement('button');
+      btn.className='mode-btn k';
+      btn.dataset.mode=name; btn.title=`Key: ${key.toUpperCase()}`;
+      btn.textContent=`${name} (${key.toUpperCase()})`;
+      btn.addEventListener('click',()=> setModeByName(name));
+      buttonsWrap.appendChild(btn);
+    }
+
+    const beethovenRhythm=[200,200,200,600]; let rhythmIndex=0;
+    let gainValue=0.1, gainDirection=1; const scale=[60,62,64,65,67,69,71,72];
+    const harmonyMemory=[]; let lastModeSwitchTime=Date.now();
+    let isPlaying=false; let playInterval=null; let audioCtx=null;
+
+    function ensureAudio(){ if(!audioCtx){ const C=(window.AudioContext||window.webkitAudioContext); try{ audioCtx=new C() }catch(e){ console.warn('Audio init failed',e); audioCtx=null } } if(audioCtx && audioCtx.state==='suspended'){ audioCtx.resume().catch(()=>{}) } return audioCtx }
+    function playNote(midi,type='sine',gain=.3,duration=500){ const ctx=ensureAudio(); if(!ctx) return; const f=440*Math.pow(2,(midi-69)/12); const o=ctx.createOscillator(); const g=ctx.createGain(); o.type=type; o.frequency.setValueAtTime(f,ctx.currentTime); g.gain.setValueAtTime(gain,ctx.currentTime); o.connect(g).connect(ctx.destination); o.start(); o.stop(ctx.currentTime+duration/1000) }
+    function floatNote(symbol){ const d=document.createElement('div'); d.className='note-bubble'; d.style.left=(Math.random()*innerWidth)+'px'; d.style.bottom='40px'; d.textContent=symbol; document.body.appendChild(d); setTimeout(()=>d.remove(),4000) }
+
+    function switchModeDynamic(){ if(!autoMode) return; const now=Date.now(); if(harmonyMemory.length<4) return; const recent=harmonyMemory.slice(-4); const avg=recent.reduce((a,b)=>a+b,0)/recent.length; if(avg===0 || (modes[modeIndex]==='nothing' && now-lastModeSwitchTime>4000)){ modeIndex=Math.floor(Math.random()*(modes.length-1)) } else if(avg<50){ modeIndex=modes.indexOf('nothing') } else if(avg>80){ modeIndex=modes.indexOf('everything') } else if(avg%2===0){ modeIndex=modes.indexOf('allism') } else { modeIndex=(modeIndex+1)%modes.length } lastModeSwitchTime=now; reflectMode() }
+
+    function reflectMode(){ const label=modes[modeIndex]; modeEl.textContent=`Mode: ${label} ${autoMode?'(Auto)':'(Manual)'}`; highlightButtons(); updateShape(label) }
+    function setModeByName(name){ const idx=modes.indexOf(name); if(idx<0) return; modeIndex=idx; reflectMode() }
+    function highlightButtons(){ document.querySelectorAll('.mode-btn').forEach(btn=>{ btn.classList.toggle('active', btn.dataset.mode===modes[modeIndex]) }) }
+
+    // ===== Renderer abstraction =====
+    const viewport=document.getElementById('viewport');
+    let updateShape=(/*mode*/)=>{}; let resize=()=>{};
+
+    // ===== THREE renderer (if available) =====
+    async function startThree(){
+      const THREE = await import('https://unpkg.com/three@0.161.0/build/three.module.js');
+      const renderer=new THREE.WebGLRenderer({canvas:viewport,antialias:true,alpha:true});
+      renderer.setPixelRatio(Math.min(devicePixelRatio||1,2)); renderer.setSize(innerWidth,innerHeight);
+      const scene=new THREE.Scene();
+      const camera=new THREE.PerspectiveCamera(50, innerWidth/innerHeight, .1, 1000); camera.position.z=3; camera.lookAt(0,0,0);
+      scene.add(new THREE.AmbientLight(0x404040,1.2)); const key=new THREE.PointLight(0xffffff,1,100); key.position.set(5,5,5); scene.add(key);
+      const material=new THREE.MeshPhongMaterial({color:0x5555ff,shininess:80,emissive:0x222244,specular:0xffffff});
+      let shape=null, currentMode=null;
+      function geometryFor(mode){ switch(mode){ case 'allism': return new THREE.IcosahedronGeometry(1); case 'nullism': return new THREE.OctahedronGeometry(1); case 'everything': return new THREE.DodecahedronGeometry(1); case 'nothing': return new THREE.TetrahedronGeometry(1); case 'anything': return new THREE.BoxGeometry(1,1,1); default: return new THREE.SphereGeometry(1,64,64); } }
+      updateShape=(mode)=>{ if(mode===currentMode) return; if(shape){ scene.remove(shape); shape.geometry.dispose() } shape=new THREE.Mesh(geometryFor(mode), material); scene.add(shape); currentMode=mode };
+      function animate(){ requestAnimationFrame(animate); if(shape){ shape.rotation.y+=.005; shape.rotation.x+=.003 } renderer.render(scene,camera) } animate();
+      resize=()=>{ const w=innerWidth,h=innerHeight; camera.aspect=w/h; camera.updateProjectionMatrix(); renderer.setSize(w,h); renderer.setPixelRatio(Math.min(devicePixelRatio||1,2)); };
+      reflectMode(); document.getElementById('fallbackBanner').style.display='none';
+    }
+
+    // ===== 2D Canvas fallback =====
+    function startCanvas2D(){
+      const ctx=viewport.getContext('2d');
+      function setSize(){ viewport.width=innerWidth; viewport.height=innerHeight } setSize();
+      const camZ=3, f=400; let rx=0, ry=0; let verts=[], edges=[]; let currentMode=null; const phi=(1+Math.sqrt(5))/2;
+      function vertsFor(mode){ const v=[]; if(mode==='anything'){ const s=1; const c=[-s,s]; for(const x of c)for(const y of c)for(const z of c)v.push([x,y,z]); } else if(mode==='nothing'){ v.push([1,1,1],[-1,-1,1],[-1,1,-1],[1,-1,-1]); } else if(mode==='nullism'){ v.push([1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]); } else if(mode==='allism'){ const a=1,b=phi; const pts=[[0,-a,-b],[0,-a,b],[0,a,-b],[0,a,b],[-a,-b,0],[-a,b,0],[a,-b,0],[a,b,0],[-b,0,-a],[-b,0,a],[b,0,-a],[b,0,a]]; for(const p of pts)v.push(p); } else if(mode==='everything'){ const a=1,b=1/phi,c=phi; const pts=[]; for(const x of [-a,a]) for(const y of [-a,a]) for(const z of [-a,a]) pts.push([x,y,z]); const add=(x,y,z)=>pts.push([x,y,z]); for(const sx of [-1,1]) for(const sy of [-1,1]){ add(0, sy*b, sx*c); add(sx*b, sy*c, 0); add(sx*c, 0, sy*b); } for(const p of pts)v.push(p); } else { const n=24; for(let i=0;i<n;i++){ const th=i/n*Math.PI*2; v.push([Math.cos(th),Math.sin(th),0]); } } const maxR=Math.max(...v.map(([x,y,z])=>Math.hypot(x,y,z))); return v.map(([x,y,z])=>[x/maxR,y/maxR,z/maxR]); }
+      function buildEdges(v){ const E=[]; let min=Infinity; const d=[]; for(let i=0;i<v.length;i++){d[i]=[]; for(let j=i+1;j<v.length;j++){const dx=v[i][0]-v[j][0],dy=v[i][1]-v[j][1],dz=v[i][2]-v[j][2]; const dist=Math.hypot(dx,dy,dz); d[i][j]=dist; if(dist<min) min=dist; }} const thr=min*1.05; for(let i=0;i<v.length;i++) for(let j=i+1;j<v.length;j++){ if(d[i][j]<=thr) E.push([i,j]); } return E; }
+      function project([x,y,z]){ const tz=z+camZ; const s=f/(tz||1e-3); return [viewport.width/2+x*s, viewport.height/2+y*s, tz]; }
+      function rotate([x,y,z]){ const cx=Math.cos(rx), sx=Math.sin(rx), cy=Math.cos(ry), sy=Math.sin(ry); let y1=y*cx - z*sx, z1=y*sx + z*cx; let x2=x*cy + z1*sy, z2=-x*sy + z1*cy; return [x2,y1,z2]; }
+      function update2D(mode){ if(mode===currentMode) return; verts=vertsFor(mode); edges=buildEdges(verts); currentMode=mode; }
+      updateShape=(mode)=>update2D(mode);
+      function draw(){ ctx.clearRect(0,0,viewport.width,viewport.height); if(!verts.length) return; rx+=.003; ry+=.005; const transformed=verts.map(rotate).map(project); const depth=edges.map(([i,j],idx)=>({idx, z:(transformed[i][2]+transformed[j][2])*.5})).sort((a,b)=>b.z-a.z); ctx.lineWidth=1.25; ctx.strokeStyle='rgba(120,170,255,.9)'; for(const {idx} of depth){ const [i,j]=edges[idx]; const [x1,y1]=transformed[i], [x2,y2]=transformed[j]; ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke(); } ctx.fillStyle='rgba(255,255,255,.9)'; for(const [x,y] of transformed){ ctx.beginPath(); ctx.arc(x,y,2,0,Math.PI*2); ctx.fill(); } requestAnimationFrame(draw); }
+      requestAnimationFrame(draw);
+      resize=()=>{ viewport.width=innerWidth; viewport.height=innerHeight };
+      reflectMode(); document.getElementById('fallbackBanner').style.display='block';
+    }
+
+    // ===== Boot best renderer =====
+    if(hasWebGL()){
+      try{ await startThree() } catch(e){ console.warn('Three failed, switching to 2D', e); startCanvas2D() }
+    } else { startCanvas2D() }
+
+    // ===== Generator =====
+    function generateNote(){ const mode=modes[modeIndex]; updateShape(mode); let base=scale[Math.floor(Math.random()*scale.length)]; let duration=beethovenRhythm[rhythmIndex%beethovenRhythm.length]; rhythmIndex++; gainValue+=.02*gainDirection; if(gainValue>=.6||gainValue<=.1) gainDirection*=-1; let midi=base; let symbol='☯'; switch(mode){ case 'nullism': midi+=(Math.random()>0.5?2:-3); symbol='⧖'; break; case 'everything': midi+=Math.floor(Math.random()*24)-12; symbol='∞'; break; case 'nothing': midi=0; symbol='∅'; break; case 'anything': midi=30+Math.floor(Math.random()*60); symbol='?'; break; } harmonyMemory.push(midi); if(harmonyMemory.length>20) harmonyMemory.shift(); playNote(midi||30,'sine',gainValue,duration); floatNote(symbol); switchModeDynamic(); }
+
+    function togglePlay(){ isPlaying=!isPlaying; if(isPlaying){ ensureAudio(); generateNote(); playInterval=setInterval(generateNote,400) } else { clearInterval(playInterval) } }
+    document.getElementById('toggleBtn').addEventListener('click', togglePlay);
+
+    // Auto toggle
+    autoToggle.addEventListener('change', (e)=>{ autoMode=e.target.checked; reflectMode() });
+
+    // Manual key handling (only meaningful in Manual)
+    window.addEventListener('keydown', (e)=>{ const k=e.key.toLowerCase(); const m=keyToMode[k]; if(m && !autoMode){ setModeByName(m) } });
+
+    // Initial state
+    reflectMode();
+
+    // Resize
+    window.addEventListener('resize', ()=>resize&&resize());
+  </script>
+</body>
+</html>
